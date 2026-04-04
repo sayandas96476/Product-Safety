@@ -11,6 +11,15 @@ from kivy.uix.image import Image
 from kivy.uix.textinput import TextInput
 import os
 from datetime import datetime
+import json
+import logging
+
+# Import utilities
+from utils import ConfigManager, RequestHandler, PathHandler, InputValidator
+from logging_config import setup_logging
+
+# Setup logging
+logger = setup_logging("kivy-app")
 
 # Android-specific imports (will be available when built for Android)
 try:
@@ -20,15 +29,8 @@ try:
 except ImportError:
     ANDROID = False
 
-# Import your AI function - make sure ai_app3.py is in the same directory
-# try:
-#     from ai_app3 import main_function
-# except ImportError:
-#     # Fallback function if ai_app3 is not available
-#     def main_function(text):
-#         return f"AI processing would happen here with: {text}"
-
 kivy.require('2.0.0')
+
 
 class CameraApp(App):
     def __init__(self):
@@ -41,6 +43,8 @@ class CameraApp(App):
         self.text_label = None
         self.input_box = None
         self.message_label = None
+        self.config_manager = ConfigManager()
+        logger.info("CameraApp initialized")
         
     def build(self):
         # Request permissions on Android
@@ -59,18 +63,16 @@ class CameraApp(App):
         # Start with camera view
         self.show_camera_view()
         
+        logger.info("App UI built successfully")
         return self.main_layout
     
     def request_android_permissions(self):
         """Request necessary permissions on Android"""
         try:
-            request_permissions([
-                Permission.CAMERA,
-                # Permission.WRITE_EXTERNAL_STORAGE,
-                # Permission.READ_EXTERNAL_STORAGE
-            ])
+            request_permissions([Permission.CAMERA])
+            logger.info("Requested Android permissions")
         except Exception as e:
-            Logger.error(f"Permission request failed: {str(e)}")
+            logger.error(f"Permission request failed: {str(e)}")
 
     def create_camera_view(self):
         """Create the camera view layout"""
@@ -106,6 +108,8 @@ class CameraApp(App):
             color=(1, 1, 1, 1)
         )
         self.camera_layout.add_widget(self.message_label)
+        
+        logger.debug("Camera view created")
 
     def create_display_view(self):
         """Create the display view layout"""
@@ -126,6 +130,8 @@ class CameraApp(App):
         )
         back_button.bind(on_press=self.on_back_button_click)
         self.display_layout.add_widget(back_button)
+        
+        logger.debug("Display view created")
 
     def create_scrollable_text_area(self):
         """Create a scrollable text area"""
@@ -162,59 +168,97 @@ class CameraApp(App):
         try:
             self.captured_image_widget.source = image_path
             self.captured_image_widget.reload()
+            logger.info(f"Image loaded: {image_path}")
         except Exception as e:
-            Logger.error(f"Display: Error loading image - {str(e)}")
-            if hasattr(self, 'message_label') and self.message_label:
-                self.message_label.text = f"Error loading image: {str(e)}"
+            logger.error(f"Error loading image - {str(e)}")
+            self.text_label.text = f"Error loading image: {str(e)}"
+            return
 
         # Get user input from the input box
         user_input = self.input_box.text.strip() if self.input_box else ''
 
-        # Combine image path and user input
-        display_text = f"{image_path}\n{user_input}"
-        
-        # Process with AI function
-        # try:
-        #     processed_text = main_function(display_text)
-        #     self.text_label.text = processed_text
-        # except Exception as e:
-        #     Logger.error(f"AI processing error: {str(e)}")
-        #     self.text_label.text = f"Processing error: {str(e)}\n\nOriginal input: {display_text}"
+        # Validate product type
+        validation = InputValidator.validate_product_type(user_input)
+        if not validation["is_valid"]:
+            logger.warning(f"Product validation failed: {validation['error']}")
+            self.text_label.text = f"Error: {validation['error']}"
+            return
 
+        # Process with API call
+        self.process_image_with_api(image_path, user_input)
 
-
-
-
-
-        file_path = image_path.replace("\\", "/")
-        print(file_path)
-        import requests
-        url = "https://SayanDas123-safety.hf.space/generate_answer"
-        files = {'image': open(file_path, "rb")}
-        data = {'product': user_input}
-        
+    def process_image_with_api(self, image_path: str, product_type: str):
+        """Process image with API call with error handling"""
         try:
-            response = requests.post(url, files=files, data=data)
-            processed_text = response.text
-
-            import json
-            response_dict = json.loads(processed_text)
-
-            # print(response_dict)
-            # print(response_dict["answer"])
-            self.text_label.text = response_dict["answer"]
-
-
-            #print(response.json())
-        except Exception as E:
-            self.text_label.text = f"line 201 Processing error: {str(E)}"
-
-
+            # Normalize path
+            normalized_path = PathHandler.normalize(image_path)
+            logger.info(f"Processing image: {normalized_path} for product: {product_type}")
+            
+            # Update UI
+            self.text_label.text = "Processing... Please wait"
+            
+            # Get configuration
+            endpoint_url = self.config_manager.get("API.endpoint_url")
+            timeout = self.config_manager.get("API.request_timeout", 30)
+            
+            if not endpoint_url:
+                raise ValueError("API endpoint not configured")
+            
+            logger.debug(f"Using endpoint: {endpoint_url} with timeout: {timeout}s")
+            
+            # Prepare request
+            files = {'image': open(normalized_path, "rb")}
+            data = {'product': product_type}
+            
+            # Make API call with RequestHandler (includes retry logic and timeout)
+            response = RequestHandler.post(
+                endpoint_url,
+                files=files,
+                data=data,
+                timeout=timeout
+            )
+            
+            # Handle response
+            if response.get("success"):
+                response_data = response.get("data", {})
+                answer = response_data.get("answer", "No answer received")
+                logger.info("API response received successfully")
+                self.text_label.text = answer
+            else:
+                error_msg = response_data.get("error", "Unknown error occurred")
+                logger.error(f"API returned error: {error_msg}")
+                self.text_label.text = f"Error: {error_msg}"
+                
+        except TimeoutError:
+            logger.error("Request timeout - server took too long to respond")
+            self.text_label.text = (
+                "⏱️ Timeout Error:\n\n"
+                "The server took too long to process your request.\n"
+                "Please check your internet connection and try again."
+            )
+        except ConnectionError:
+            logger.error("Network connection failed")
+            self.text_label.text = (
+                "🌐 Network Error:\n\n"
+                "Failed to connect to the server.\n"
+                "Please check your internet connection."
+            )
+        except ValueError as e:
+            logger.error(f"Validation error: {str(e)}")
+            self.text_label.text = f"Input Error: {str(e)}"
+        except Exception as e:
+            logger.exception(f"Unexpected error during processing: {str(e)}")
+            self.text_label.text = (
+                "❌ Processing Error:\n\n"
+                f"{str(e)}\n\n"
+                "Please try again with a clear image."
+            )
 
     def show_camera_view(self):
         """Show the camera view"""
         self.main_layout.clear_widgets()
         self.main_layout.add_widget(self.camera_layout)
+        logger.debug("Switched to camera view")
 
     def on_back_button_click(self, instance):
         """Handle back button click - return to camera view"""
@@ -223,6 +267,7 @@ class CameraApp(App):
         self.show_camera_view()
         if self.message_label:
             self.message_label.text = 'Camera ready. Click Send to capture image.'
+        logger.info("Returned to camera view")
 
     def init_camera(self, layout):
         """Initialize camera - Android compatible version"""
@@ -233,10 +278,10 @@ class CameraApp(App):
                 size_hint=(1, 0.8)
             )
             layout.add_widget(self.camera_widget)
-            Logger.info("Camera: Using Kivy Camera")
+            logger.info("Camera initialized successfully")
             
         except Exception as e:
-            Logger.error(f"Camera: Failed to initialize - {str(e)}")
+            logger.error(f"Camera initialization failed: {str(e)}")
             # Create placeholder widget
             self.camera_widget = Label(
                 text='Camera not available\nPlease check camera permissions',
@@ -249,18 +294,11 @@ class CameraApp(App):
         """Get appropriate storage path for the platform"""
         if ANDROID:
             try:
-                # Try to get external storage path
-                # storage_path = primary_external_storage_path()
-                # return os.path.join(storage_path, 'CameraApp')
-
-                #try to get internal storage
                 return os.path.join(self.user_data_dir, 'images')
             except Exception as e:
-                Logger.warning(f"Could not get external storage: {str(e)}")
-                # Fallback to app's internal storage
+                logger.warning(f"Could not get storage path: {str(e)}")
                 return os.path.join(self.user_data_dir, 'images')
         else:
-            # Desktop/development environment
             return 'images'
 
     def on_send_button_click(self, instance):
@@ -280,7 +318,7 @@ class CameraApp(App):
             # Capture image using Kivy camera
             if hasattr(self.camera_widget, 'export_to_png'):
                 self.camera_widget.export_to_png(filename)
-                Logger.info(f"Camera: Image saved as {filename}")
+                logger.info(f"Image captured: {filename}")
                 
                 # Switch to display view
                 self.show_display_view(filename)
@@ -289,7 +327,7 @@ class CameraApp(App):
                 raise Exception("Camera widget does not support image capture")
             
         except Exception as e:
-            Logger.error(f"Camera: Error saving image - {str(e)}")
+            logger.error(f"Error capturing image: {str(e)}")
             if self.message_label:
                 self.message_label.text = f"Error: {str(e)}"
                 Clock.schedule_once(self.reset_message, 3)
@@ -301,8 +339,9 @@ class CameraApp(App):
 
     def on_stop(self):
         """Cleanup when app closes"""
-        Logger.info("App stopping - cleaning up")
+        logger.info("App stopping - cleaning up")
         super().on_stop()
+
 
 if __name__ == '__main__':
     CameraApp().run()
