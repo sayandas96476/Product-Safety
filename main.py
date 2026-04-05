@@ -181,34 +181,37 @@ class CameraApp(App):
         #     Logger.error(f"AI processing error: {str(e)}")
         #     self.text_label.text = f"Processing error: {str(e)}\n\nOriginal input: {display_text}"
 
-
-
-
-
-
         file_path = image_path.replace("\\", "/")
         print(file_path)
         import requests
+        import json
+        
         url = "https://SayanDas123-safety.hf.space/generate_answer"
-        files = {'image': open(file_path, "rb")}
-        data = {'product': user_input}
         
         try:
-            response = requests.post(url, files=files, data=data)
-            processed_text = response.text
-
-            import json
-            response_dict = json.loads(processed_text)
-
-            # print(response_dict)
-            # print(response_dict["answer"])
-            self.text_label.text = response_dict["answer"]
-
-
-            #print(response.json())
-        except Exception as E:
-            self.text_label.text = f"line 201 Processing error: {str(E)}"
-
+            with open(file_path, "rb") as image_file:
+                files = {'image': image_file}
+                data = {'product': user_input}
+                response = requests.post(url, files=files, data=data)
+            
+            if response.status_code == 200:
+                try:
+                    response_dict = json.loads(response.text)
+                    self.text_label.text = response_dict.get("answer", "No answer received")
+                except json.JSONDecodeError as json_err:
+                    Logger.error(f"JSON decode error: {str(json_err)}")
+                    self.text_label.text = f"Error parsing response: {str(json_err)}"
+            else:
+                self.text_label.text = f"Server error: {response.status_code}"
+        except FileNotFoundError:
+            Logger.error(f"Image file not found: {file_path}")
+            self.text_label.text = f"Error: Image file not found"
+        except requests.RequestException as req_err:
+            Logger.error(f"Request error: {str(req_err)}")
+            self.text_label.text = f"Processing error: {str(req_err)}"
+        except Exception as e:
+            Logger.error(f"Unexpected error: {str(e)}")
+            self.text_label.text = f"Processing error: {str(e)}"
 
 
     def show_camera_view(self):
